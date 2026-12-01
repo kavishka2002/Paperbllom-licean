@@ -1,12 +1,13 @@
-/** BloomConnect v1 protocol. This module has no React or Node dependency. */
+/** BC1 license protocol. This module has no React or Node dependency. */
 export const PRODUCT = 'BloomConnect' as const;
+export type LicenseProduct = typeof PRODUCT | 'LittlePaper';
 export const DAY = 86_400_000;
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: true });
 const algorithm = { name: 'ECDSA', namedCurve: 'P-256' };
 export interface LicensePayload {
   v: 1; id: string; customer: string; phone: string; device: string;
-  product: typeof PRODUCT; issued: number; expires: number; kid?: string;
+  product: LicenseProduct; issued: number; expires: number; kid?: string;
 }
 export interface LicenseRecord { key: string; payload: LicensePayload }
 export interface KeyBackup {
@@ -28,7 +29,7 @@ export function unbase64url(value: string): Uint8Array {
 export function validatePayload(p: unknown): asserts p is LicensePayload {
   if (!p || typeof p !== 'object') throw new Error('Invalid license payload.');
   const a = p as LicensePayload;
-  if (a.v !== 1 || a.product !== PRODUCT || typeof a.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(a.id)
+  if (a.v !== 1 || (a.product !== PRODUCT && a.product !== 'LittlePaper') || typeof a.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(a.id)
     || (a.kid !== undefined && (typeof a.kid !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(a.kid)))
     || typeof a.customer !== 'string' || !a.customer.trim() || a.customer.length > 160
     || typeof a.phone !== 'string' || a.phone.length > 50
@@ -38,16 +39,19 @@ export function validatePayload(p: unknown): asserts p is LicensePayload {
 }
 export function normalizeDeviceId(value: string): string {
   const device = value.trim();
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(device)) throw new Error('Paste a valid Device ID from BloomConnect Desktop.');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(device)) throw new Error('Paste a valid Device ID from the desktop app.');
   return device;
 }
-export function createPayload(input: { customer: string; phone?: string; device: string; issueDate: string; days: number; kid?: string }): LicensePayload {
+export function detectProduct(device: string): LicenseProduct {
+  return /^LP-[a-f0-9]{32}$/.test(device.trim()) ? 'LittlePaper' : PRODUCT;
+}
+export function createPayload(input: { customer: string; phone?: string; device: string; issueDate: string; days: number; kid?: string; product?: LicenseProduct }): LicensePayload {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.issueDate) || !Number.isInteger(input.days) || input.days < 1 || input.days > 36500) throw new Error('Choose a valid issue date and 1–36,500 days.');
   const issued = Date.parse(`${input.issueDate}T00:00:00.000Z`);
   if (!Number.isFinite(issued) || new Date(issued).toISOString().slice(0, 10) !== input.issueDate) throw new Error('Invalid issue date.');
   const payload: LicensePayload = { v: 1, id: base64url(crypto.getRandomValues(new Uint8Array(16))),
     customer: input.customer.trim(), phone: input.phone?.trim() ?? '', device: input.device.trim(),
-    product: PRODUCT, issued, expires: issued + input.days * DAY, ...(input.kid === undefined ? {} : { kid: input.kid }) };
+    product: input.product ?? PRODUCT, issued, expires: issued + input.days * DAY, ...(input.kid === undefined ? {} : { kid: input.kid }) };
   validatePayload(payload); return payload;
 }
 export async function createSigningKey(): Promise<CryptoKeyPair> {
@@ -78,11 +82,12 @@ export function decodeLicense(key: string): LicensePayload {
   const payload: unknown = JSON.parse(dec.decode(unbase64url(parts[1])));
   validatePayload(payload); return payload;
 }
-export async function verifyLicense(key: string, publicKey: CryptoKey, device: string, now = Date.now()): Promise<LicensePayload> {
+export async function verifyLicense(key: string, publicKey: CryptoKey, device: string, now = Date.now(), product: LicenseProduct = PRODUCT): Promise<LicensePayload> {
   const payload = decodeLicense(key);
   const [prefix, body, sig] = key.split('.');
   if (!await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, publicKey, unbase64url(sig), enc.encode(`${prefix}.${body}`))) throw new Error('Invalid license signature.');
   if (payload.kid !== undefined && payload.kid !== await keyId(await publicKeyJson(publicKey))) throw new Error('License key ID does not match the trusted public key.');
+  if (payload.product !== product) throw new Error('This license belongs to another product.');
   if (payload.device !== device.trim()) throw new Error('This license belongs to another device.');
   if (now < payload.issued) throw new Error('This license is not active yet.');
   if (now >= payload.expires) throw new Error('This license has expired.');

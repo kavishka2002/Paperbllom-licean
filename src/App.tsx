@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Flower2, KeyRound, Copy, Check, MessageCircle, Fingerprint, Moon, Sun, ShieldCheck, Upload, Download, ChevronLeft, AlertCircle } from 'lucide-react';
-import { createPayload, createSigningKey, exportBackup, normalizeDeviceId, signLicense, verifyLicense, decodeLicense, importPublicKey, type LicenseRecord } from '../shared/license';
+import { createPayload, createSigningKey, detectProduct, exportBackup, normalizeDeviceId, signLicense, verifyLicense, decodeLicense, importPublicKey, type LicenseRecord } from '../shared/license';
 import { desktopPackage } from './integration';
 import { readVault, saveVault, prepareVault, canUsePasskeys, enableDeviceUnlock, unlockWithDevice, unlockWithPassphrase, VAULT_STORAGE_KEY, type OwnerVault } from './vault';
 
 type Page = 'generator' | 'setup' | 'history';
 const date = (ms: number) => new Intl.DateTimeFormat('en', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(ms);
+function deviceProduct(value: string) {
+  try { return detectProduct(normalizeDeviceId(value)); }
+  catch { return null; }
+}
 function download(name: string, value: BlobPart, type = 'application/json') {
   const url = URL.createObjectURL(new Blob([value], { type }));
   const a = document.createElement('a'); a.href = url; a.download = name;
@@ -22,6 +26,7 @@ export default function App() {
   const [page, setPage] = useState<Page>(loaded.vault ? 'generator' : 'setup');
   const [setupMode, setSetupMode] = useState<'create' | 'restore' | 'manage'>(loaded.vault ? 'manage' : 'create');
   const [device, setDevice] = useState('');
+  const detectedProduct = deviceProduct(device);
   const [passphrase, setPassphrase] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [needsPassword, setNeedsPassword] = useState(false);
@@ -76,9 +81,10 @@ export default function App() {
         : await unlockWithDevice(active);
       if (localStorage.getItem(VAULT_STORAGE_KEY) !== snapshot) throw new Error('Owner key changed. Authorize signing again.');
       // Keep the BC1 schema intact: no customer form is needed for device-only issuance.
-      const payload = createPayload({ customer: 'BloomConnect', phone: '', device: targetDevice, issueDate: new Date().toISOString().slice(0, 10), days: 365, kid: active.fingerprint });
+      const product = detectProduct(targetDevice);
+      const payload = createPayload({ product, customer: product, phone: '', device: targetDevice, issueDate: new Date().toISOString().slice(0, 10), days: 365, kid: active.fingerprint });
       const key = await signLicense(payload, unlocked.privateKey);
-      await verifyLicense(key, unlocked.publicKey, targetDevice);
+      await verifyLicense(key, unlocked.publicKey, targetDevice, Date.now(), product);
       if (localStorage.getItem(VAULT_STORAGE_KEY) !== snapshot) throw new Error('Owner key changed. Authorize signing again.');
       const record = { key, payload }; setResult(record); setRecords(old => [record, ...old]); setNeedsPassword(false);
       setNotice('License ready. Copy it or share on WhatsApp.');
@@ -135,18 +141,19 @@ export default function App() {
   function share() {
     if (!result) return;
     const p = result.payload;
-    window.open(`https://wa.me/?text=${encodeURIComponent(`BloomConnect license\nDevice: ${p.device}\nExpires: ${date(p.expires)} UTC\n\n${result.key}`)}`, '_blank', 'noopener,noreferrer');
+    const expiry = p.product === 'BloomConnect' ? `\nExpires: ${date(p.expires)} UTC` : '';
+    window.open(`https://wa.me/?text=${encodeURIComponent(`${p.product} license\nDevice: ${p.device}${expiry}\n\n${result.key}`)}`, '_blank', 'noopener,noreferrer');
   }
   async function importRecords(file: File) {
     try {
       if (!vault) throw new Error('Set up the owner key first so imported signatures can be verified.');
       const data = await readFile(file) as { format: string; version: number; records: LicenseRecord[] };
-      if (data.format !== 'BloomConnect-records' || data.version !== 1 || !Array.isArray(data.records) || data.records.length > 500) throw new Error('Choose a BloomConnect record export, with at most 500 records.');
+      if (data.format !== 'BloomConnect-records' || data.version !== 1 || !Array.isArray(data.records) || data.records.length > 500) throw new Error('Choose a license record export with at most 500 records.');
       const publicKey = await importPublicKey(vault.publicKey);
       const checked: LicenseRecord[] = [];
       for (const record of data.records) {
         const p = decodeLicense(record.key);
-        checked.push({ key: record.key, payload: await verifyLicense(record.key, publicKey, p.device, p.issued) });
+        checked.push({ key: record.key, payload: await verifyLicense(record.key, publicKey, p.device, p.issued, p.product) });
       }
       setRecords(old => [...new Map([...checked, ...old].map(r => [r.key, r])).values()]); setNotice(`${checked.length} verified records imported.`);
     } catch (e) { setError((e as Error).message); }
@@ -155,13 +162,14 @@ export default function App() {
     <header className="app-header"><a href="#" className="brand" onClick={e => { e.preventDefault(); navigate('generator'); }}><span className="brand-icon"><Flower2 size={25} /></span><span>BloomConnect<small>LICENSE GENERATOR</small></span></a><button disabled={busy} type="button" className="icon-button" onClick={() => setDark(!dark)} aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}>{dark ? <Sun size={21} /> : <Moon size={21} />}</button></header>
     <main>
       {page !== 'generator' && vault && <button type="button" disabled={busy} className="back-button" onClick={() => navigate('generator')}><ChevronLeft size={18} />Back to generator</button>}
-      <div className="intro"><h1>{page === 'history' ? 'Session history' : 'BloomConnect License Generator'}</h1>{page === 'history' && <p>Export records before closing this page.</p>}</div>
+      <div className="intro"><h1>{page === 'history' ? 'Session history' : 'BloomConnect and LittlePaper License Generator'}</h1>{page === 'history' && <p>Export records before closing this page.</p>}</div>
       {!globalThis.isSecureContext && <div className="message error" role="alert">Open this website over HTTPS or localhost. Secure signing is unavailable over ordinary HTTP.</div>}
       {error && <div className="message error" role="alert"><AlertCircle size={19} /><span>{error}</span></div>}
       {notice && <div className="message notice" role="status">{notice}</div>}
       {page === 'generator' && <>
         <section className="card"><form onSubmit={generate}>
           <label className="field">Device ID<input ref={deviceInput} disabled={busy} required maxLength={256} autoCapitalize="off" autoCorrect="off" spellCheck={false} value={device} onChange={e => { setDevice(e.target.value); setResult(null); setCopied(false); }} placeholder="Paste your Device ID" /></label>
+          <div className="duration" aria-live="polite"><span>Detected app</span><strong>{detectedProduct ?? '—'}</strong></div>
           <div className="duration"><span>License duration</span><strong>365 days</strong></div>
           {needsPassword && <div className="unlock-inline"><label className="field">Owner passphrase<input ref={passwordInput} disabled={busy} required type="password" autoComplete="current-password" value={passphrase} onChange={e => setPassphrase(e.target.value)} placeholder="Unlock to generate this license" /></label><p>Your passphrase is cleared after this request.</p></div>}
           <button type="submit" className="button primary full" disabled={busy || !globalThis.isSecureContext}>{busy ? <Fingerprint size={22} /> : <KeyRound size={22} />}{busy ? 'Authorizing…' : 'Generate License Key'}</button>
@@ -169,6 +177,7 @@ export default function App() {
           {vault?.passkey && !needsPassword && <button type="button" className="text-button full" disabled={busy} onClick={() => { setNeedsPassword(true); setError(''); }}>Use passphrase instead</button>}
         </form></section>
         {result && <section className="card result-card" aria-labelledby="result-title"><div className="result-title"><span><Check size={21} /></span><h2 id="result-title">Your license is ready</h2></div><dl className="license-details">
+          <div><dt>Product</dt><dd>{result.payload.product}</dd></div>
           <div><dt>Device ID</dt><dd>{result.payload.device}</dd></div>
           <div><dt>Issue Date</dt><dd>{date(result.payload.issued)} UTC</dd></div>
           <div><dt>Expiry Date</dt><dd>{date(result.payload.expires)} UTC</dd></div>
@@ -198,7 +207,7 @@ export default function App() {
         {vault?.passkey && <p className="body-copy">Device unlock is enabled. Your backup passphrase remains available.</p>}
         <p className="setup-footnote">Keep your encrypted backup and passphrase safe. Clearing browser data removes this device’s setup.</p>
       </section>}
-      {page === 'history' && <section className="card"><label className="field">Search records<input value={query} onChange={e => setQuery(e.target.value)} placeholder="Customer name or Device ID" /></label><div className="record-tools"><button className="button secondary" disabled={!records.length} onClick={() => download('license-records-export.json', JSON.stringify({ format: 'BloomConnect-records', version: 1, records }, null, 2))}><Download size={17} />Export records</button><label className="button secondary file-label"><Upload size={17} />Import records<input aria-label="Import records" type="file" accept=".json" onChange={e => { const f = e.target.files?.[0]; if (f) void importRecords(f); e.target.value = ''; }} /></label></div>{records.filter(r => `${r.payload.customer} ${r.payload.device}`.toLowerCase().includes(query.toLowerCase())).map(record => <article className="record" key={record.key}><strong>{record.payload.device}</strong><p>{record.payload.customer} · Expires {date(record.payload.expires)}</p><button className="text-button" onClick={() => download(`BloomConnect-${record.payload.id}.license`, record.key)}>Download license</button></article>)}{!records.length && <p className="body-copy empty">No licenses in this session yet.</p>}</section>}
+      {page === 'history' && <section className="card"><label className="field">Search records<input value={query} onChange={e => setQuery(e.target.value)} placeholder="Product, customer or Device ID" /></label><div className="record-tools"><button className="button secondary" disabled={!records.length} onClick={() => download('license-records-export.json', JSON.stringify({ format: 'BloomConnect-records', version: 1, records }, null, 2))}><Download size={17} />Export records</button><label className="button secondary file-label"><Upload size={17} />Import records<input aria-label="Import records" type="file" accept=".json" onChange={e => { const f = e.target.files?.[0]; if (f) void importRecords(f); e.target.value = ''; }} /></label></div>{records.filter(r => `${r.payload.product} ${r.payload.customer} ${r.payload.device}`.toLowerCase().includes(query.toLowerCase())).map(record => <article className="record" key={record.key}><strong>{record.payload.device}</strong><p>{record.payload.product}{record.payload.customer !== record.payload.product && ` · ${record.payload.customer}`} · Expires {date(record.payload.expires)}</p><button className="text-button" onClick={() => download(`${record.payload.product}-${record.payload.id}.license`, record.key)}>Download license</button></article>)}{!records.length && <p className="body-copy empty">No licenses in this session yet.</p>}</section>}
     </main>
     {vault && <footer><span><ShieldCheck size={14} />Signed on your device</span><div><button disabled={busy} className="text-button" onClick={() => navigate('history')}>History ({records.length})</button><button disabled={busy} className="text-button" onClick={() => navigate('setup')}>Owner setup</button></div></footer>}
   </div>;

@@ -48,6 +48,8 @@ Replace the placeholder with your real exported public key before use. Never inc
 
 Run `npm test` to check native Node verification of Web Crypto signatures and the reverse direction. Add application-level tests using your actual device-ID provider, installer, OS clock behavior, and protected features.
 
+Both verifier functions default to the expected product `BloomConnect`. A LittlePaper integration passes `'LittlePaper'` as the fifth argument, after the verification time. Set the expected product in application code and use the same owner public key as the generator.
+
 ## BC1 wire format
 
 ```text
@@ -63,7 +65,7 @@ Base64url has no padding. Verify the exact ASCII bytes `BC1.<payload-segment>`; 
 | `customer` | Nonblank customer name, at most 160 UTF-16 code units |
 | `phone` | Optional phone represented by a string; empty if absent, at most 50 code units |
 | `device` | Trimmed, nonblank device ID, at most 256 code units |
-| `product` | Exact string `BloomConnect` |
+| `product` | Exact app name `BloomConnect` or `LittlePaper`, matching the verifier's expected product |
 | `issued` | UTC Unix timestamp in **milliseconds**, inclusive |
 | `expires` | UTC Unix timestamp in **milliseconds**, exclusive |
 | `kid` | Base64url SHA-256 of UTF-8 compact JSON containing crv, kty, x, y in that order. Checked against the trusted signing key. May be absent on older BC1 licenses. |

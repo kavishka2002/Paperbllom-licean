@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPrivateKey, sign } from 'node:crypto';
-import { createSigningKey, createPayload, DAY, signLicense, verifyLicense, exportBackup, restoreBackup, importPublicKey, publicKeyJson, base64url, decodeLicense, parseBackup } from '../shared/license.ts';
+import { createSigningKey, createPayload, DAY, signLicense, verifyLicense, exportBackup, restoreBackup, importPublicKey, publicKeyJson, base64url, decodeLicense, parseBackup, detectProduct } from '../shared/license.ts';
 import { verifyDesktopLicense } from '../desktop/verify-license.mjs';
 
 const pair = await createSigningKey();
@@ -14,6 +14,26 @@ const backup = await exportBackup(pair.privateKey, passphrase);
 
 test('signing and verification preserve all customer details', async () => {
   assert.deepEqual(await verifyLicense(license, pair.publicKey, payload.device, now), payload);
+});
+test('one owner key signs both products and verifiers enforce product and device', async () => {
+  const device = 'LP-0123456789abcdef0123456789abcdef';
+  const product = detectProduct(`  ${device}  `);
+  assert.equal(product, 'LittlePaper');
+  assert.equal(detectProduct('LP-' + 'A'.repeat(32)), 'BloomConnect');
+  assert.equal(detectProduct(device.slice(0, -1)), 'BloomConnect');
+  assert.equal(detectProduct(payload.device), 'BloomConnect');
+  const littlePaper = createPayload({ customer: product, product, device, issueDate: '2026-01-01', days: 365 });
+  const code = await signLicense(littlePaper, pair.privateKey);
+  assert.equal(littlePaper.expires - littlePaper.issued, 365 * DAY);
+  assert.deepEqual(await verifyLicense(code, pair.publicKey, device, now, 'LittlePaper'), littlePaper);
+  assert.deepEqual(verifyDesktopLicense(code, jwk, device, now, 'LittlePaper'), littlePaper);
+  assert.deepEqual(verifyDesktopLicense(license, jwk, payload.device, now), payload);
+  await assert.rejects(verifyLicense(code, pair.publicKey, device, now), /another product/);
+  await assert.rejects(verifyLicense(license, pair.publicKey, payload.device, now, 'LittlePaper'), /another product/);
+  await assert.rejects(verifyLicense(code, pair.publicKey, payload.device, now, 'LittlePaper'), /another device/);
+  assert.throws(() => verifyDesktopLicense(code, jwk, device, now), /another product/);
+  assert.throws(() => verifyDesktopLicense(license, jwk, payload.device, now, 'LittlePaper'), /another product/);
+  assert.throws(() => verifyDesktopLicense(code, jwk, payload.device, now, 'LittlePaper'), /another device/);
 });
 test('default 365-day duration uses exact UTC milliseconds across a leap year', () => {
   assert.equal(payload.expires - payload.issued, 365 * DAY);

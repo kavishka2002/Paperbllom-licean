@@ -2,6 +2,8 @@
 
 A static, mobile-first owner tool: **Device ID → authorize → generate → copy / WhatsApp**. License duration is fixed at **365 days**. No customer accounts, database, paid API, signing server, or laptop kept running.
 
+Paste the Device ID from either app's activation screen. The generator shows the detected app before signing. IDs starting with `LP-` followed by exactly 32 lowercase hexadecimal characters select LittlePaper automatically. Both apps use the saved owner signing key. LittlePaper's WhatsApp message includes the activation code and Device ID, with expiry kept in the signed code. History can import and export both products using the existing records format.
+
 ## Run and deploy
 
 Node.js 22.14 or newer (Node 24 LTS recommended):
@@ -32,7 +34,7 @@ Cloudflare Pages: build `npm run build`, output `dist`. No secrets or environmen
 
 Every license needs fresh authorization. No unlocked signing session is retained. Changing the Device ID or starting another request clears the previous result. Wrong passwords, cancelled passkeys, missing PRF output, invalid assertions, and decryption failures produce no license.
 
-The signed payload retains all BC1 fields and adds the signed signing-key ID (kid). With the customer form removed, `customer` is the nonblank string `BloomConnect` and `phone` is empty. Product remains exactly `BloomConnect`; timestamps are UTC milliseconds. Issue time is 00:00 UTC today, expiry is exactly 365 × 86,400,000 milliseconds later. Device matching stays case-sensitive, trimming only leading/trailing whitespace as before.
+The signed BC1 payload includes the signing-key ID (`kid`). The `product` and `customer` fields contain the product selected by the Device ID, and `phone` is empty. Issue time is 00:00 UTC today and expiry is 365 × 86,400,000 milliseconds later. Device matching is case-sensitive after trimming leading and trailing whitespace.
 
 ## Encrypted local vault
 
